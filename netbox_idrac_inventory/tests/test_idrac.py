@@ -997,6 +997,61 @@ class SyncDeviceTypeModuleBaysTest(TestCase):
             "PCIe-Gen3 2": "Intel(R) GbE 4P I350-t Adapter",
         })
 
+    @staticmethod
+    def _pcie(fqdd, slot, model="Mellanox ConnectX-5 MCX516A-CCAT"):
+        return {
+            "name": fqdd, "manufacturer": "Mellanox Technologies", "model": model,
+            "serial": "", "part_number": "", "firmware": "", "health": "OK",
+            "slot": f"Slot {slot}", "pcie_id": f"{slot}-0",
+            "device_class": "NetworkController", "vendor_id": "0x15b3",
+            "device_id": "0x1017", "subsystem_vendor_id": "0x15b3",
+            "subsystem_id": "0x0007", "pcie_type": "Gen3", "lanes": 16,
+            "dell_qualified": False,
+        }
+
+    def test_pcie_card_fills_its_empty_slot_bay(self):
+        from dcim.models import Module
+
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server, _ = self._server_on_typed_device("bays-pcie-01")
+        client = _make_fake_client()
+        client.get_pcie_devices.return_value = [self._pcie("NIC.Slot.1", 1)]
+        sync_server(server, client=client)
+
+        self.assertEqual(
+            self._bays(server.device)["PCIe-Gen3 1"], "Mellanox ConnectX-5 MCX516A-CCAT")
+        module = Module.objects.get(device=server.device, module_bay__name="PCIe-Gen3 1")
+        self.assertEqual(module.description, "iDRAC PCIe: NIC.Slot.1")
+        self.assertFalse(module.interfaces.exists())
+
+    def test_pcie_card_does_not_replace_the_network_adapter(self):
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server, _ = self._server_on_typed_device("bays-pcie-02")
+        client = _make_fake_client(network_adapters=[_slot_adapter("NIC.Slot.2")])
+        client.get_pcie_devices.return_value = [
+            self._pcie("NIC.Slot.2", 2, model="Ethernet I350 PCIe")]
+        sync_server(server, client=client)
+
+        self.assertEqual(
+            self._bays(server.device)["PCIe-Gen3 2"], "Intel(R) GbE 4P I350-t Adapter")
+
+    def test_pcie_module_removed_when_card_is_gone(self):
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server, _ = self._server_on_typed_device("bays-pcie-03")
+        client = _make_fake_client()
+        client.get_pcie_devices.return_value = [
+            self._pcie("NIC.Slot.1", 1), self._pcie("NIC.Slot.2", 2)]
+        sync_server(server, client=client)
+        client.get_pcie_devices.return_value = [self._pcie("NIC.Slot.2", 2)]
+        sync_server(server, client=client)
+
+        bays = self._bays(server.device)
+        self.assertIsNone(bays["PCIe-Gen3 1"])
+        self.assertEqual(bays["PCIe-Gen3 2"], "Mellanox ConnectX-5 MCX516A-CCAT")
+
     def test_integrated_nic_goes_to_the_ndc_bay(self):
         from netbox_idrac_inventory.idrac.sync import sync_server
 

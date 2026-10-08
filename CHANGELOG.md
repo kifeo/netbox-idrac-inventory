@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.10
+
+### Features
+
+- PCIe cards now fill their slot: for each card iDRAC reports in an add-in
+  slot (`Slot N`), the sync installs a `Module` of the card's model in the
+  device type's bay for that slot (matched on the bay position, like network
+  adapters), so the device page shows what every slot holds, including the
+  retail NICs and RAID controllers iDRAC leaves out of NetworkAdapters. These
+  modules have no interfaces and carry the description `iDRAC PCIe: <FQDD>`,
+  which is how the sync recognises them. A bay that already holds a module
+  (a network adapter synced with its ports, or one entered by hand) is left
+  alone; a slot the device type has no bay for keeps the card as a `pcie`
+  component only. When a card is no longer reported its module is removed,
+  unless one of its interfaces carries a cable or an IP. If iDRAC later
+  reports the card as a network adapter, the adapter replaces the empty
+  module as before. The sync summary counts these as "PCIe slot modules".
+
 ## 0.3.9
 
 ### Features

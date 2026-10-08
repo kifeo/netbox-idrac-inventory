@@ -17,6 +17,9 @@ interface via the Redfish API.
   power supplies and PCIe cards are discovered and stored as `DellComponent`
   objects. PCIe cards include the retail NICs iDRAC leaves out of its network
   inventory (model and slot only: iDRAC exposes no ports or MACs for those).
+  A card sitting in an add-in slot is also installed as a `Module` in the
+  device type's bay for that slot, when the bay is empty, so the device shows
+  what each slot holds.
 - **Health status** — the iDRAC `Status.Health` of the server (rolled up) and
   of each component is mapped to a colored `health` badge (OK / Warning /
   Critical), so a failed PSU or disk is visible at a glance and filterable.

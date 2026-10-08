@@ -699,6 +699,96 @@ def _sync_network_adapters(server, client, _log) -> tuple[int, int]:
     return modules_synced, interfaces_synced
 
 
+# Description put on the modules _sync_pcie_modules installs; it identifies
+# them (they carry no NIC.* interface) and records the card's FQDD.
+_PCIE_MODULE_MARKER = "iDRAC PCIe: "
+_PCIE_SLOT_RE = re.compile(r"^Slot (\d+)$")
+
+
+def _sync_pcie_modules(server, rows: list[dict], _log) -> int:
+    """
+    Install a ``Module`` in the device-type bay of each PCIe slot that iDRAC
+    reports a card in, when nothing else fills that bay.
+
+    This covers the cards iDRAC leaves out of NetworkAdapters (retail NICs)
+    and non-network cards (RAID): the slot then shows what it holds. Such a
+    module has no interfaces (iDRAC gives no ports for these cards). Bays that
+    already hold a module (a network adapter synced with its ports, or a
+    hand-entered one) are left alone, as are slots the device type has no bay
+    for (the card stays listed as a ``pcie`` component). A module installed
+    here is removed when its card is no longer reported, unless one of its
+    interfaces carries a cable or an IP. Returns the number of slots filled.
+    """
+    from dcim.choices import ModuleStatusChoices
+    from dcim.models import Module, ModuleBay, ModuleType
+
+    device = server.device
+    pcie = [row for row in rows if row["component_type"] == ComponentTypeChoices.TYPE_PCIE]
+    if not pcie:
+        # Getter failure or nothing reported: keep what is there.
+        return 0
+
+    bays = list(ModuleBay.objects.filter(device=device).exclude(name__startswith=_NIC_BAY_PREFIX))
+    reported: set[str] = set()
+    filled = 0
+    for row in pcie:
+        match = _PCIE_SLOT_RE.match((row["data"] or {}).get("slot") or "")
+        if not match:
+            continue  # integrated/embedded: no add-in slot
+        number = int(match.group(1))
+        fqdd = row["name"]
+        reported.add(fqdd)
+        candidates = [
+            bay for bay in bays
+            if any(
+                (m := pattern.match((bay.position or "").strip())) and int(m.group(1)) == number
+                for pattern in _BAY_POSITION_PATTERNS["slot"]
+            )
+        ]
+        if len(candidates) != 1:
+            continue
+        bay = candidates[0]
+        occupant = Module.objects.filter(module_bay=bay).first()
+        if occupant and not occupant.description.startswith(_PCIE_MODULE_MARKER):
+            continue  # network adapter with its ports, or hand-entered
+        mtype, _ = ModuleType.objects.get_or_create(
+            manufacturer=get_or_create_manufacturer(row["manufacturer"] or "Unknown"),
+            model=row["model"] or fqdd,
+            defaults={"part_number": row.get("part_number", "")},
+        )
+        defaults = {
+            "device": device,
+            "module_type": mtype,
+            "status": ModuleStatusChoices.STATUS_ACTIVE,
+            "serial": (row.get("serial") or "")[:50],
+            "description": f"{_PCIE_MODULE_MARKER}{fqdd}",
+        }
+        if occupant is None:
+            Module.objects.create(module_bay=bay, **defaults)
+            _log.info(f"Installed PCIe card {fqdd} ({mtype}) in '{bay.name}' on {device}.")
+        else:
+            changed = [k for k, v in defaults.items() if getattr(occupant, k) != v]
+            for key in changed:
+                setattr(occupant, key, defaults[key])
+            if changed:
+                occupant.save()
+        filled += 1
+
+    for module in Module.objects.filter(device=device, description__startswith=_PCIE_MODULE_MARKER):
+        fqdd = module.description[len(_PCIE_MODULE_MARKER):]
+        if fqdd in reported:
+            continue
+        if _module_holds_data(module):
+            _log.warning(
+                f"PCIe card {fqdd} no longer reported on {device}, but module "
+                f"'{module}' has cabled/addressed interfaces; keeping it."
+            )
+            continue
+        _log.warning(f"Removing PCIe module '{module}' on {device}: card no longer reported.")
+        module.delete()
+    return filled
+
+
 def _sync_idrac_management(device, net: dict, _log) -> None:
     """
     Model the iDRAC itself: a mgmt-only Interface on the device with its MAC
@@ -955,6 +1045,7 @@ def sync_server(
         with transaction.atomic():
             created, updated, deleted = _reconcile_components(server, rows, _log)
             modules, interfaces = _sync_network_adapters(server, client, _log)
+            pcie_modules = _sync_pcie_modules(server, rows, _log)
             if idrac_net:
                 _sync_idrac_management(server.device, idrac_net, _log)
             server.save()
@@ -962,7 +1053,7 @@ def sync_server(
         message = (
             f"Sync successful: {created} created, {updated} updated, "
             f"{deleted} deleted; {modules} network modules, "
-            f"{interfaces} interfaces."
+            f"{interfaces} interfaces, {pcie_modules} PCIe slot modules."
         )
         _log.info(f"{server} — {message}")
         return {
@@ -972,6 +1063,7 @@ def sync_server(
             "components_deleted": deleted,
             "network_modules": modules,
             "network_interfaces": interfaces,
+            "pcie_modules": pcie_modules,
             "message": message,
         }
 
