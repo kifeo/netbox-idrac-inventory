@@ -1,6 +1,6 @@
 from netbox.plugins import PluginConfig
 
-__version__ = "0.3.8"
+__version__ = "0.3.9"
 
 
 class DellInventoryConfig(PluginConfig):

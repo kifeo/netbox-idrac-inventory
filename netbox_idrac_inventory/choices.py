@@ -60,6 +60,7 @@ class ComponentTypeChoices(ChoiceSet):
     TYPE_PSU = "psu"
     TYPE_FAN = "fan"
     TYPE_GPU = "gpu"
+    TYPE_PCIE = "pcie"
 
     CHOICES = [
         (TYPE_CPU, "CPU", "blue"),
@@ -70,4 +71,5 @@ class ComponentTypeChoices(ChoiceSet):
         (TYPE_PSU, "Power supply", "orange"),
         (TYPE_FAN, "Fan", "gray"),
         (TYPE_GPU, "GPU", "green"),
+        (TYPE_PCIE, "PCIe device", "yellow"),
     ]

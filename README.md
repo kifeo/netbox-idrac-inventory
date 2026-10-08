@@ -13,8 +13,10 @@ interface via the Redfish API.
   iDRAC FQDN); the record stores the iDRAC address, service tag, BIOS version
   and iDRAC firmware. The device type is set from the iDRAC-reported model on
   the first sync.
-- **Hardware component inventory** — CPUs, DIMMs, disks, storage controllers
-  and power supplies are discovered and stored as `DellComponent` objects.
+- **Hardware component inventory** — CPUs, DIMMs, disks, storage controllers,
+  power supplies and PCIe cards are discovered and stored as `DellComponent`
+  objects. PCIe cards include the retail NICs iDRAC leaves out of its network
+  inventory (model and slot only: iDRAC exposes no ports or MACs for those).
 - **Health status** — the iDRAC `Status.Health` of the server (rolled up) and
   of each component is mapped to a colored `health` badge (OK / Warning /
   Critical), so a failed PSU or disk is visible at a glance and filterable.

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.9
+
+### Features
+
+- PCIe cards are now inventoried as `DellComponent` rows of the new type
+  `pcie` ("PCIe device"), read from the System's `PCIeDevices`. iDRAC only
+  lists under `NetworkAdapters` the cards it can manage (the Dell-qualified
+  ones, PCI subsystem vendor `0x1028`); retail cards such as Mellanox
+  ConnectX or Intel E810/XXV710 sold outside Dell only show up as PCIe
+  devices, so they were missing from NetBox. Each row is named after the
+  card's FQDD (`NIC.Slot.1`, `RAID.Slot.6`) and keeps the slot, device class,
+  PCI IDs, link width and a `dell_qualified` flag in `data`. Chipset
+  functions (bridges, embedded AHCI and video) are skipped. Two PCIe devices
+  sharing an FQDD (an X710/I350 rNDC is two controllers) are named
+  `<fqdd>:<pcie id>` so neither overwrites the other. No ports or MACs:
+  iDRAC does not expose them for these cards. No migration needed.
+
+### Tests
+
+- The discovery tests now run against the plugin's default
+  `allowed_networks` (empty), so a NetBox restricting it to its own networks
+  no longer fails them.
+
 ## 0.3.8
 
 ### Fixes

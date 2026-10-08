@@ -56,6 +56,8 @@ def _make_fake_client(
     )
     # No iDRAC management interface by default (empty dict -> skipped).
     client.get_idrac_network.return_value = {}
+    # No PCIe device list by default.
+    client.get_pcie_devices.return_value = []
     # No UpdateService firmware inventory by default.
     client.get_firmware_inventory.return_value = (
         firmware if firmware is not None else []
@@ -1301,3 +1303,103 @@ class SyncStaleSecondaryMacTest(TestCase):
             .primary_mac_address.mac_address,
             "5C:6F:69:88:06:D1",
         )
+
+
+class PcieDevicesClientTest(TestCase):
+    """get_pcie_devices: cards only, FQDD names, rNDC controllers kept apart."""
+
+    SYS = "/redfish/v1/Systems/System.Embedded.1"
+    DEV = "/redfish/v1/Chassis/System.Embedded.1/PCIeDevices"
+
+    def _device(self, dev_id, name, manufacturer, slot=None):
+        device = {
+            "Id": dev_id, "Name": name, "Manufacturer": manufacturer,
+            "Status": {"Health": "OK"},
+            "PCIeInterface": {"PCIeType": "Gen3", "LanesInUse": 16},
+            "Links": {"PCIeFunctions": [{"@odata.id": f"{self.DEV}/{dev_id}/PCIeFunctions/{dev_id}-0"}]},
+        }
+        if slot is not None:
+            device["Slot"] = {"Location": {"PartLocation": {
+                "LocationType": "Slot", "LocationOrdinalValue": slot}}}
+        return device
+
+    @staticmethod
+    def _function(device_class, fqdd, subsystem_vendor):
+        return {
+            "DeviceClass": device_class, "VendorId": "0x15b3", "DeviceId": "0x1017",
+            "SubsystemVendorId": subsystem_vendor, "SubsystemId": "0x0007",
+            "Oem": {"Dell": {"DellPCIeFunction": {"Id": fqdd}}},
+        }
+
+    def _client(self):
+        from netbox_idrac_inventory.idrac.client import IdracClient
+
+        devices = {
+            "59-0": (self._device("59-0", "Mellanox ConnectX-5 MCX516A-CCAT",
+                                  "Mellanox Technologies", slot=1),
+                     self._function("NetworkController", "NIC.Slot.1-2", "0x15b3")),
+            "25-0": (self._device("25-0", "Ethernet 10G X710 rNDC", "Intel Corporation"),
+                     self._function("NetworkController", "NIC.Integrated.1-2-1", "0x1028")),
+            "1-0": (self._device("1-0", "I350 Gigabit Network Connection", "Intel Corporation"),
+                    self._function("NetworkController", "NIC.Integrated.1-4-1", "0x1028")),
+            "0-0": (self._device("0-0", "Sky Lake-E DMI3 Registers", "Intel Corporation"),
+                    self._function("Bridge", "HostBridge.Embedded.1-1", "0x8086")),
+            "0-17": (self._device("0-17", "SSATA Controller", "Intel Corporation"),
+                     self._function("MassStorageController", "AHCI.Embedded.1-1", "0x1028")),
+        }
+        pages = {}
+        for dev_id, (device, function) in devices.items():
+            pages[f"{self.DEV}/{dev_id}"] = device
+            pages[f"{self.DEV}/{dev_id}/PCIeFunctions/{dev_id}-0"] = function
+
+        def get(path):
+            if path not in pages:
+                raise RuntimeError(f"404 {path}")
+            resp = MagicMock()
+            resp.json.return_value = pages[path]
+            return resp
+
+        system = MagicMock()
+        system.json = {"PCIeDevices": [{"@odata.id": f"{self.DEV}/{d}"} for d in devices]}
+        system._conn.get.side_effect = get
+        client = IdracClient("idrac.example", "root", "x")
+        client._get_system = MagicMock(return_value=system)
+        return client
+
+    def test_lists_cards_and_skips_chipset(self):
+        result = {d["name"]: d for d in self._client().get_pcie_devices()}
+        self.assertEqual(
+            sorted(result),
+            ["NIC.Integrated.1:1-0", "NIC.Integrated.1:25-0", "NIC.Slot.1"],
+        )
+        card = result["NIC.Slot.1"]
+        self.assertEqual(card["slot"], "Slot 1")
+        self.assertEqual(card["model"], "Mellanox ConnectX-5 MCX516A-CCAT")
+        self.assertEqual(card["device_class"], "NetworkController")
+        self.assertFalse(card["dell_qualified"])
+        self.assertTrue(result["NIC.Integrated.1:25-0"]["dell_qualified"])
+
+
+class SyncPcieDevicesTest(TestCase):
+    """PCIe cards land as DellComponent rows of type pcie."""
+
+    def test_pcie_components_created(self):
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server = _make_server(name="pcie-01", idrac="10.0.1.40")
+        client = _make_fake_client()
+        client.get_pcie_devices.return_value = [{
+            "name": "NIC.Slot.1", "manufacturer": "Mellanox Technologies",
+            "model": "Mellanox ConnectX-5 MCX516A-CCAT", "serial": "", "part_number": "",
+            "firmware": "", "health": "OK", "slot": "Slot 1", "pcie_id": "59-0",
+            "device_class": "NetworkController", "vendor_id": "0x15b3",
+            "device_id": "0x1017", "subsystem_vendor_id": "0x15b3",
+            "subsystem_id": "0x0007", "pcie_type": "Gen3", "lanes": 16,
+            "dell_qualified": False,
+        }]
+        sync_server(server, client=client, logger=logging.getLogger("test"))
+        comp = DellComponent.objects.get(
+            server=server, component_type=ComponentTypeChoices.TYPE_PCIE)
+        self.assertEqual(comp.name, "NIC.Slot.1")
+        self.assertEqual(comp.data["slot"], "Slot 1")
+        self.assertFalse(comp.data["dell_qualified"])

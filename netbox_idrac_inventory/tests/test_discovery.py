@@ -34,6 +34,22 @@ class DiscoverRangeTest(TestCase):
         cls.site = Site.objects.create(name="Disc", slug="disc")
         cls.role = DeviceRole.objects.create(name="Srv", slug="srv")
 
+    def setUp(self):
+        # Run against the plugin default (no allowed_networks), whatever the
+        # host NetBox configures: a deployment restricting it to its own
+        # networks would otherwise reject the 10.50.0.x test targets.
+        from netbox_idrac_inventory.idrac import discovery
+
+        real = discovery.get_plugin_config
+        patcher = patch(
+            "netbox_idrac_inventory.idrac.discovery.get_plugin_config",
+            side_effect=lambda plugin, key: (
+                [] if key == "allowed_networks" else real(plugin, key)
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _range(self, targets="10.50.0.5"):
         return DellScanRange.objects.create(
             name="r", targets=targets, site=self.site, role=self.role,

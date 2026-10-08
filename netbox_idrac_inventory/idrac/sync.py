@@ -102,7 +102,7 @@ def resolve_credentials(server: DellServer) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Component mapping (CPU / memory / controllers / disks / PSUs)
+# Component mapping (CPU / memory / controllers / disks / PSUs / PCIe cards)
 # ---------------------------------------------------------------------------
 
 # Promoted columns copied straight from each client getter dict.
@@ -124,6 +124,12 @@ _COMPONENT_SPECS = (
      ("media_type", "protocol")),
     (ComponentTypeChoices.TYPE_PSU, "get_power_supplies", "power supplies",
      ("power_capacity_watts",)),
+    # Every PCIe card, including the retail NICs iDRAC leaves out of
+    # NetworkAdapters (no ports or MACs for those, only model and slot).
+    (ComponentTypeChoices.TYPE_PCIE, "get_pcie_devices", "PCIe devices",
+     ("slot", "pcie_id", "device_class", "vendor_id", "device_id",
+      "subsystem_vendor_id", "subsystem_id", "pcie_type", "lanes",
+      "dell_qualified")),
 )
 
 

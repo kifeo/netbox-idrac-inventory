@@ -32,6 +32,7 @@ sushy.exceptions.ConnectionError, which we re-raise as IdracConnectionError.
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import suppress
 from typing import Any
 
@@ -868,6 +869,117 @@ class IdracClient:
             if all(32 <= b < 127 for b in raw):
                 return raw.decode("ascii")
         return text
+
+    # ------------------------------------------------------------------
+    # PCIe devices
+    # ------------------------------------------------------------------
+
+    # Chipset functions (host/ISA/P2P bridges, AHCI, embedded video) are not
+    # cards; they would only add noise to the inventory.
+    _PCIE_SKIP_CLASSES = ("Bridge",)
+    _PCIE_FQDD_BASE = re.compile(r"^([A-Za-z]+\.(?:Slot|Integrated|Mezzanine|Embedded)\.\d+)")
+
+    def get_pcie_devices(self) -> list[dict]:
+        """
+        Return the PCIe cards seen by iDRAC, one dict per device.
+
+        Keys: name, manufacturer, model, serial, part_number, firmware, health,
+        slot, pcie_id, device_class, vendor_id, device_id, subsystem_vendor_id,
+        subsystem_id, pcie_type, lanes, dell_qualified.
+
+        Notes
+        -----
+        iDRAC lists under ``NetworkAdapters`` only the cards it can manage,
+        in practice the Dell-qualified ones; retail cards (Mellanox, Intel
+        with their own subsystem vendor ID) only appear here, as PCIe devices,
+        without ports or MACs. ``name`` is the FQDD base of the first
+        function (``NIC.Slot.1``), so it lines up with the adapter names.
+        Embedded chipset functions are skipped.
+        """
+        results: list[dict] = []
+        try:
+            system = self._get_system()
+            conn = system._conn
+            refs = self._safe_json(system, "PCIeDevices", []) or []
+        except Exception as exc:
+            log.warning("get_pcie_devices: unavailable: %s", exc)
+            return results
+
+        for ref in refs:
+            d_path = ref.get("@odata.id") if isinstance(ref, dict) else None
+            if not d_path:
+                continue
+            try:
+                device = conn.get(path=d_path).json()
+            except Exception as exc:
+                log.warning("get_pcie_devices: %s failed: %s", d_path, exc)
+                continue
+
+            fn_refs = (device.get("Links") or {}).get("PCIeFunctions") or []
+            function = {}
+            for fn_ref in fn_refs:
+                f_path = fn_ref.get("@odata.id")
+                if not f_path:
+                    continue
+                try:
+                    function = conn.get(path=f_path).json()
+                    break
+                except Exception as exc:
+                    log.debug("get_pcie_devices: %s failed: %s", f_path, exc)
+
+            device_class = function.get("DeviceClass") or ""
+            fqdd = (
+                (function.get("Oem") or {}).get("Dell", {}).get("DellPCIeFunction", {})
+                or {}
+            ).get("Id") or ""
+            if device_class in self._PCIE_SKIP_CLASSES or ".Embedded." in fqdd:
+                continue
+
+            match = self._PCIE_FQDD_BASE.match(fqdd)
+            slot = (
+                ((device.get("Slot") or {}).get("Location") or {}).get("PartLocation")
+                or {}
+            )
+            slot_label = (
+                f"{slot.get('LocationType', '')} {slot.get('LocationOrdinalValue', '')}".strip()
+                if slot.get("LocationOrdinalValue") is not None
+                else ""
+            )
+            interface = device.get("PCIeInterface") or {}
+            subsystem_vendor = (function.get("SubsystemVendorId") or "").lower()
+            results.append(
+                {
+                    "name": match.group(1) if match else f"PCIe.{device.get('Id', '')}",
+                    "manufacturer": (device.get("Manufacturer") or "").strip(),
+                    "model": (device.get("Name") or device.get("Model") or "").strip(),
+                    "serial": (device.get("SerialNumber") or "").strip(),
+                    "part_number": (device.get("PartNumber") or "").strip(),
+                    "firmware": (device.get("FirmwareVersion") or "").strip(),
+                    "health": self._health_from(device.get("Status")),
+                    "slot": slot_label,
+                    "pcie_id": device.get("Id", ""),
+                    "device_class": device_class,
+                    "vendor_id": function.get("VendorId") or "",
+                    "device_id": function.get("DeviceId") or "",
+                    "subsystem_vendor_id": function.get("SubsystemVendorId") or "",
+                    "subsystem_id": function.get("SubsystemId") or "",
+                    "pcie_type": interface.get("PCIeType") or "",
+                    "lanes": interface.get("LanesInUse"),
+                    "dell_qualified": subsystem_vendor == "0x1028",
+                }
+            )
+
+        # One card can hold several PCIe devices under the same FQDD (an
+        # X710/I350 rNDC is two controllers, both NIC.Integrated.1). Name them
+        # all <fqdd>:<pcie id> so neither overwrites the other, whatever order
+        # iDRAC lists them in.
+        seen: dict[str, int] = {}
+        for item in results:
+            seen[item["name"]] = seen.get(item["name"], 0) + 1
+        for item in results:
+            if seen[item["name"]] > 1:
+                item["name"] = f"{item['name']}:{item['pcie_id']}"
+        return sorted(results, key=lambda item: item["name"])
 
     # ------------------------------------------------------------------
     # Firmware inventory
