@@ -928,6 +928,118 @@ class SyncNetworkAdaptersTest(TestCase):
         )
 
 
+
+class SyncFibreChannelPortTest(TestCase):
+    """Fibre Channel ports report an 8-byte WWPN, not an Ethernet MAC."""
+
+    def _fc_adapters(self):
+        return [
+            {
+                "name": "FC.Slot.3",
+                "manufacturer": "QLogic",
+                "model": "QLogic 2x32Gb QLE2772 FC HBA",
+                "part_number": "0123",
+                "serial": "FC0001",
+                "firmware": "9.10.07",
+                "numa_node": "0",
+                "ports": [
+                    {
+                        "name": "FC.Slot.3-1",
+                        "mac_address": "20:00:00:25:B5:00:00:01",
+                        "link_status": "Up",
+                        "speed_mbps": 32000,
+                        "lldp_remote_chassis": "",
+                        "lldp_remote_port": "",
+                    },
+                    {
+                        "name": "FC.Slot.3-2",
+                        "mac_address": "20:00:00:25:B5:00:00:02",
+                        "link_status": "Up",
+                        "speed_mbps": 32000,
+                        "lldp_remote_chassis": "",
+                        "lldp_remote_port": "",
+                    },
+                ],
+            }
+        ]
+
+    def test_fc_wwpn_does_not_fail_sync(self):
+        """A WWPN in mac_address must not raise ValidationError / fail sync."""
+        from dcim.models import Interface, MACAddress
+
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server = _make_server(name="fc-01")
+        result = sync_server(
+            server, client=_make_fake_client(network_adapters=self._fc_adapters())
+        )
+
+        server.refresh_from_db()
+        self.assertEqual(server.sync_status, SyncStatusChoices.STATUS_SYNCED)
+        self.assertEqual(result["network_interfaces"], 2)
+
+        # Both FC ports become interfaces, without a MAC address attached.
+        for name in ("FC.Slot.3-1", "FC.Slot.3-2"):
+            iface = Interface.objects.get(device=server.device, name=name)
+            self.assertIsNone(iface.primary_mac_address)
+        self.assertEqual(
+            MACAddress.objects.filter(
+                mac_address__icontains="00:25:B5:00:00",
+            ).count(),
+            0,
+        )
+
+    def test_fc_adapter_next_to_a_nic_does_not_block_the_nic(self):
+        """The NIC ports of the same device still get their MAC addresses."""
+        from dcim.models import Interface
+
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server = _make_server(name="fc-nic-01")
+        sync_server(
+            server,
+            client=_make_fake_client(
+                network_adapters=_sample_adapters() + self._fc_adapters()
+            ),
+        )
+
+        nic = Interface.objects.get(
+            device=server.device, name="NIC.Integrated.1-1"
+        )
+        self.assertEqual(
+            nic.primary_mac_address.mac_address, "5C:6F:69:88:06:D0"
+        )
+        fc = Interface.objects.get(device=server.device, name="FC.Slot.3-1")
+        self.assertIsNone(fc.primary_mac_address)
+
+    def test_idrac_interface_ignores_non_mac_address(self):
+        """A WWPN reported for the iDRAC NIC does not break the mgmt sync."""
+        from dcim.models import Interface
+
+        from netbox_idrac_inventory.idrac.sync import sync_server
+
+        server = _make_server(name="fc-oob-01")
+        fake = _make_fake_client()
+        fake.get_idrac_network.return_value = {
+            "ipv4": "10.20.30.41",
+            "prefix_length": 24,
+            "gateway": "10.20.30.1",
+            "mac_address": "20:00:00:25:B5:00:00:09",
+            "hostname": "fc-oob-01",
+            "fqdn": "fc-oob-01.example.com",
+            "speed_mbps": 1000,
+        }
+        sync_server(server, client=fake)
+
+        server.refresh_from_db()
+        self.assertEqual(server.sync_status, SyncStatusChoices.STATUS_SYNCED)
+        iface = Interface.objects.get(device=server.device, name="iDRAC")
+        self.assertTrue(iface.mgmt_only)
+        self.assertIsNone(iface.primary_mac_address)
+        device = server.device
+        device.refresh_from_db()
+        self.assertEqual(str(device.oob_ip.address), "10.20.30.41/24")
+
 def _slot_adapter(fqdd: str, mac_prefix: str = "AA:BB:CC:DD:EE"):
     """One 2-port adapter named *fqdd* (e.g. "NIC.Slot.2")."""
     return {
