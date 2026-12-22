@@ -283,10 +283,26 @@ def _drop_leftover_interface(iface, _log, reason: str) -> None:
     iface.delete()
 
 
+_MAC_RE = re.compile(r"^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$")
+
+
+def _valid_mac(mac: str) -> str:
+    """
+    Return *mac* when it is an Ethernet (48-bit) MAC address, else "".
+
+    iDRAC reports Fibre Channel HBA ports with their WWPN (an 8-byte address
+    such as ``20:00:00:25:B5:00:00:01``) in ``AssociatedNetworkAddresses``.
+    NetBox's ``MACAddress`` field rejects anything that is not a 48-bit MAC
+    with a ValidationError, which used to abort the whole device sync.
+    """
+    return mac if _MAC_RE.match(mac) else ""
+
+
 def _match_interface_by_mac(device, mac: str, iface_ct):
     """Return *device*'s interface already holding *mac*, if any."""
     from dcim.models import MACAddress
 
+    mac = _valid_mac(mac)
     if not mac:
         return None
     # An interface whose *primary* MAC is this one wins over one that merely
@@ -325,7 +341,14 @@ def _sync_interface(device, module, port: dict, iface_ct, _log) -> bool:
 
     itype = _interface_type_for_speed(port.get("speed_mbps"))
     name = port["name"]
-    mac = (port.get("mac_address") or "").upper()
+    reported_mac = (port.get("mac_address") or "").upper()
+    mac = _valid_mac(reported_mac)
+    if reported_mac and not mac:
+        _log.warning(
+            f"Ignoring '{reported_mac}' reported for port '{name}' on "
+            f"{device}: not an Ethernet MAC address (e.g. a Fibre Channel "
+            "WWPN). Syncing the interface without a MAC address."
+        )
 
     iface = _match_interface_by_mac(device, mac, iface_ct)
 
@@ -813,7 +836,13 @@ def _sync_idrac_management(device, net: dict, _log) -> None:
         return
 
     iface_ct = ContentType.objects.get_for_model(Interface)
-    mac = (net.get("mac_address") or "").upper()
+    reported_mac = (net.get("mac_address") or "").upper()
+    mac = _valid_mac(reported_mac)
+    if reported_mac and not mac:
+        _log.warning(
+            f"Ignoring iDRAC MAC '{reported_mac}' on {device}: not an Ethernet "
+            "MAC address. Syncing the iDRAC interface without it."
+        )
 
     iface = _match_interface_by_mac(device, mac, iface_ct)
 
